@@ -1,0 +1,155 @@
+name: release
+
+# Один тег `v*` собирает и публикует релиз для Windows и Linux (DECISIONS D58).
+# Тесты — обязательный предыдущий шаг: артефакты не публикуются, если матрица упала.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Установить зависимости
+        run: python -m pip install -r gost-generator/requirements-dev.txt
+      - name: Сгенерировать фикстуры
+        run: python tests/fixtures/make_fixtures.py
+        working-directory: gost-generator
+      - name: Модульные тесты
+        run: python -m unittest discover -s tests -v
+        working-directory: gost-generator
+
+  build-windows:
+    needs: tests
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: gost-generator
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Установить зависимости
+        run: pip install -r requirements-dev.txt
+      - name: Собрать исполняемые файлы
+        run: pyinstaller build.spec --noconfirm
+      - name: Smoke — CLI без установленного Python
+        shell: pwsh
+        run: |
+          .\dist\gost.exe doctor --json > doctor.json
+          if ($LASTEXITCODE -ne 0) { exit 4 }
+          Get-Content doctor.json -Raw | python -c "import json,sys;d=json.loads(sys.stdin.read());assert d['schema_version']==1 and d['ok'] is True"
+      - name: Упаковать zip с portable-флагом
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path staging | Out-Null
+          Copy-Item dist\GostGenerator.exe staging\
+          Copy-Item dist\gost.exe staging\
+          Copy-Item scripts staging\ -Recurse
+          Copy-Item presets staging\ -Recurse
+          Copy-Item profiles staging\ -Recurse
+          New-Item -ItemType File -Path staging\portable.flag
+          "ГОСТ-Генератор: запустите GostGenerator.exe (GUI) или gost.exe (CLI). Подробное руководство: https://github.com/${{ github.repository }}" | Out-File -Encoding utf8 staging\README.txt
+          Compress-Archive -Path staging\* -DestinationPath GostGenerator-windows-x86_64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win-zip
+          path: gost-generator/GostGenerator-windows-x86_64.zip
+
+  build-linux:
+    needs: tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: gost-generator
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Установить зависимости
+        run: python -m pip install -r requirements-dev.txt
+      - name: Собрать исполняемые файлы
+        run: pyinstaller build.spec --noconfirm
+      - name: Smoke — CLI без установленного Python
+        run: |
+          ./dist/gost doctor --json > doctor.json
+          python -c "import json;d=json.load(open('doctor.json',encoding='utf-8'));assert d['schema_version']==1 and d['ok'] is True"
+      - name: Smoke — GUI стартует под Xvfb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb
+          xvfb-run -a ./dist/GostGenerator &
+          pid=$!
+          sleep 25
+          if ! pgrep -f 'dist/GostGenerator' > /dev/null; then echo "GUI завершился сам"; exit 5; fi
+          pkill -f 'dist/GostGenerator' || true
+          wait $pid 2>/dev/null || true
+      - name: Упаковать tar.gz с portable-флагом
+        run: |
+          mkdir -p staging
+          cp dist/GostGenerator dist/gost staging/
+          chmod +x staging/GostGenerator staging/gost
+          cp -r scripts presets profiles staging/
+          touch staging/portable.flag
+          printf '%s\n' "ГОСТ-Генератор: запустите ./GostGenerator (GUI) или ./gost (CLI). Подробное руководство: https://github.com/$GITHUB_REPOSITORY" > staging/README.txt
+          tar -czf GostGenerator-linux-x86_64.tar.gz -C staging .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-tar
+          path: gost-generator/GostGenerator-linux-x86_64.tar.gz
+
+  publish:
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist-assets
+      - name: Собрать тело релиза из CHANGELOG и контрольные суммы
+        run: |
+          set -euo pipefail
+          ver="${GITHUB_REF_NAME#v}"
+          mv dist-assets/win-zip/* dist-assets/
+          mv dist-assets/linux-tar/* dist-assets/
+          rm -rf dist-assets/win-zip dist-assets/linux-tar
+          ( cd dist-assets && sha256sum GostGenerator-*.zip GostGenerator-*.tar.gz > SHA256SUMS.txt )
+          python - "$ver" <<'PY'
+          import re, sys, pathlib
+          ver = sys.argv[1]
+          text = pathlib.Path("gost-generator/CHANGELOG.md").read_text(encoding="utf-8")
+          m = re.search(rf"^## {re.escape(ver)}[^\n]*\n(.*?)(?=^## |\Z)", text, re.S | re.M)
+          body = m.group(1).strip() if m else ""
+          header = (f"Установка: распакуйте архив в любой каталог и запустите "
+                    f"`GostGenerator.exe` / `GostGenerator` (GUI) или `gost.exe` / `gost` (CLI). "
+                    f"Ничего устанавливать не нужно; рядом с исполняемым файлом должен лежать "
+                    f"файл `portable.flag` — он уже внутри архива.\n\n"
+                    f"Контрольные суммы — в `SHA256SUMS.txt`.\n\n")
+          pathlib.Path("release_body.md").write_text(header + body + "\n", encoding="utf-8")
+          PY
+      - name: Опубликовать релиз
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist-assets/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist-assets/* \
+              --title "ГОСТ-Генератор $GITHUB_REF_NAME" \
+              --notes-file release_body.md
+          fi

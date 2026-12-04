@@ -8,7 +8,7 @@ from __future__ import annotations
 
 APP_NAME = "GostGenerator"
 APP_TITLE = "ГОСТ-Генератор"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 SCHEMA_VERSION = 1
 
 # --- Каталоги данных (относительные имена внутри GOST_HOME) ---

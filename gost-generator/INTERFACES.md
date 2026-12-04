@@ -128,3 +128,78 @@ make_karta/make_games: `--out PATH [--rules R.json] [--meta meta.json]`, `SCRIPT
 `rules_hook:"postprocess"`, контент — из `--meta`/параметров с разумными дефолтами (никакого выдуманного контента без параметров — дефолты помечать как примеры).
 Каждый скрипт: `verify(path)` (самопроверка, отчёт в stderr, `--no-verify` отключает), путь к файлу в stdout,
 exit 0/nonzero, экранирование `escape(t, {'"': '&quot;'})`, `xml:space="preserve"`, порядок детей pPr/rPr по §5 CHATBOT_TEMPLATE.
+
+## app.core.script_registry (DECISIONS D50, D51)
+
+Хранилище пользовательских имён/категорий/скрытия: `<dirs.home>/scripts_index.json`.
+Не `state.json` — реестр переживает «Сбросить настройки».
+
+- `normalize_key(path) -> str` — `realpath` с прямыми слэшами; ключ записи
+- `sidecar_exists(script_path) -> bool` — есть ли `<stem>.meta.json` (источник имени для UI)
+- `class ScriptEntry` (dataclass): `key, file_name, name, category, hidden, external, added_at`;
+  `to_dict()` не пишет пустые поля, `from_dict()` читает обратно
+- `class ScriptRegistryError(Exception)` — нет прав на каталог данных, `.path` = файл реестра
+- `class ScriptRegistry(dirs)`: `load(force=False)`, `entries()`, `get(path)`, `get_for(file_name)`,
+  `external_paths()`, `hidden_keys()`, `categories()`, `set_name(path, name)`,
+  `set_category(path, category)`, `set_hidden(path, hidden)`, `add_external(path)`,
+  `remove_external(path)`, `forget(path)`, `prune(alive) -> list[str]`
+  Все сеттеры идемпотентны и пишут файл целиком; чтение битого JSON не роняет приложение
+  (пустой реестр + предупреждение в лог).
+
+## app.core.script_catalog (DECISIONS D53, D54)
+
+Синтез «файлы на диске + реестр» в карточки для интерфейса и CLI.
+
+- константы: `ORIGIN_USER | ORIGIN_BUNDLED | ORIGIN_EXTERNAL`, `UNCATEGORIZED_FALLBACK = "Без категории"`
+- `class ScriptCard` (dataclass): `info: PluginInfo, key, origin, display_name, display_category,
+  name_custom, hidden, exists, writable` + прокси-свойства к `PluginInfo`
+  (`file_name, path, has_meta, error, description, version, params, input, output_ext,
+  rules_hook, arg_template`)
+  - `job_script() -> str` — **всегда имя файла** (контракт задачи §19.7 и CLI, D53)
+  - `name_source() -> "registry" | "sidecar" | "script_meta" | "file_name"` — откуда имя, это показывают в карточке
+  - `can_select() -> bool` — файл существует и без ошибок разбора
+- `class ImportResult` (dataclass): `ok, card, dest, copied, already_there, renamed_dest, problems, error`
+- `class ScriptCatalog(dirs, registry=None)`:
+  - `scan(scripts_dir=None, include_hidden=False) -> list[ScriptCard]` — порядок слияния
+    пользовательский каталог → внешние пути реестра → штатные скрипты, дедуп по имени файла
+    (первый источник побеждает, как в `job._script_search_dirs`)
+  - `search(cards, needle)`, `group_by_category(cards)`, `categories(cards)`,
+    `name_duplicates(cards) -> set[str]`, `restore(token, cards)` — выбор карточки по ключу из `state`
+  - `import_script(src, *, display_name="", category="", copy_to_scripts=True, dest_dir=None) -> ImportResult`
+    (`dest_dir` берётся из настроек; при коллизии имени файла — `_unique_name`, флаг `renamed_dest`)
+  - `rename(card, name, category=None)`, `set_hidden(card, hidden)`, `remove(card) -> (bool, str)`,
+    `unhide_all() -> int`, `write_description(card, overrides) -> (Path | None, str | None)`
+    (sidecar недоступен на запись в собранном exe → возвращает причину `readonly`), `prune_missing(cards)`
+
+## app.core.updater (DECISIONS D57)
+
+Единственный сетевой код приложения. Вызывается только по явной кнопке, никогда не бросает.
+
+- `parse_version("v1.10.2+build") -> tuple[int, ...]`, `is_newer(candidate, current) -> bool` — строгое сравнение
+- `class ReleaseInfo`: `tag, title, url, assets` + `asset_names()`
+- `class UpdateCheck`: `ok, current, release, newer, error`
+- `latest_release(repo=None, timeout_s=None) -> ReleaseInfo` — бросает `UpdateError`
+- `check_for_update(current=None, repo=None, timeout_s=None) -> UpdateCheck` — вход для UI, ошибки в `.error`
+- таймаут и адрес репозитория — `constants.UPDATE_TIMEOUT_S`, `UPDATE_REPO`, `UPDATE_API_URL`
+
+## app/ui — миксины и модалка (DECISIONS D52, D56)
+
+- `app/ui/app_data.py` — `class AppDataMixin`: `init_stores()`, `reload_plugins(notify=True)`,
+  `show_hidden_scripts()/set_show_hidden_scripts()`, `find_script(token)`, `remember_script(card)`,
+  `current_script()`, `script_categories()`, `reload_rules()/reload_profile()`, `output_dir()`,
+  `scripts_dir()`, `runner_kwargs()`. Хранит `self.plugins: list[ScriptCard]`.
+- `app/ui/app_window.py` — `class GostApp(AppDataMixin, ctk.CTk)`, счётчик модальности:
+  `modal_open() -> bool`, `notify_modal_open(delta)`, `bind_observer/unbind_observer/notify`;
+  вход в каталог — `open_scripts_dialog()`, выбор из него — `select_script(card)`.
+  Хоткеи (`Ctrl+G`, `F5`) проверяют `modal_open()` и не срабатывают под модалкой.
+- `app/ui/dialogs.py` — `class ModalDialog(ctk.CTkToplevel)` (публичный):
+  `__init__(master, title, width, height, resizable=False)`; при создании увеличивает счётчик
+  хоста, при `destroy()` уменьшает (страховка на `<Destroy>` — закрытие крестиком WM).
+- `app/ui/scripts_dialog.py` — `ScriptsDialog(app, on_select=None)` (список по категориям,
+  поиск, карточка, действия) и `AddScriptDialog(app, parent, categories, on_done)`
+  (файл → имя → категория → копирование в одном окне).
+- `app/ui/dir_actions.py` — `open_dir_logged(app, path)`, `open_path_logged(app, path)`:
+  открытие каталога/файла с обязательной строкой в журнале в обоих исходах (D43, D48).
+- `app/ui/tabs/generator_tab.py` разбит на `generator_form.py` (наполнение формы) и
+  `generator_run.py` (запуск/отмена/результат); общий интерфейс вкладки: `select(card)`,
+  `validate()`, `generate()`, `cancel()`.
