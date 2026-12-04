@@ -189,7 +189,8 @@ class CheckerTab(ctk.CTkFrame):
             folder = self.folder_row.get()
             files = sorted(glob.glob(os.path.join(folder, BATCH_GLOB))) if folder else []
             if not files:
-                self.app.log.log_sys(t("gen_no_scripts"))
+                self.app.log.log_sys(t("chk_no_files_in_folder", folder=folder,
+                                       glob=BATCH_GLOB))
                 return
             self._run_batch(files)
             return

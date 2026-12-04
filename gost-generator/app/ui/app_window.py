@@ -20,9 +20,11 @@ import customtkinter as ctk
 
 from app import constants as C
 from app.strings import t
-from app.core import config, plugin_loader, profile_store, rules_store
+from app.core import config
 from app.ui import dialogs
+from app.ui.app_data import AppDataMixin
 from app.ui.log_panel import LogPanel
+from app.ui import scripts_dialog
 from app.ui.tabs.checker_tab import CheckerTab
 from app.ui.tabs.generator_tab import GeneratorTab
 from app.ui.tabs.profile_tab import ProfileTab
@@ -58,7 +60,7 @@ _TAB_TITLE_KEYS = {
 THEME_LABELS = {m: f"{t('lbl_theme')}: {m}" for m in C.UI_THEMES}
 
 
-class GostApp(ctk.CTk):
+class GostApp(AppDataMixin, ctk.CTk):
     """Оболочка приложения: владеет состоянием, сторами, вкладками и журналом."""
 
     def __init__(self, dirs: Any):
@@ -74,13 +76,10 @@ class GostApp(ctk.CTk):
 
         self._ui_queue: queue.Queue[Callable[[], None]] = queue.Queue()
         self._observers: list[Callable[[str], None]] = []
+        self._modal_depth = 0
         self.active_tab = "generator"
 
-        self.rules_store = rules_store.RulesStore(dirs)
-        self.profile_store = profile_store.ProfileStore(dirs)
-        self.rules: dict = {}
-        self.profile: dict = {}
-        self.plugins: list = []
+        self.init_stores()
 
         self._apply_look_and_feel()
         self.title(t("app_title"))
@@ -256,6 +255,20 @@ class GostApp(ctk.CTk):
         """Уведомление вкладок об изменении общих данных (rules/profile/plugins)."""
         self._observers.append(cb)
 
+    def unbind_observer(self, cb: Callable[[str], None]) -> None:
+        """Отписка: виджет, живущий меньше окна (диалог), не должен оставаться наблюдателем."""
+        try:
+            self._observers.remove(cb)
+        except ValueError:
+            pass
+
+    def modal_open(self) -> bool:
+        """Открыто ли модальное окно: пока оно активно, глобальные хоткеи не действуют."""
+        return self._modal_depth > 0
+
+    def notify_modal_open(self, delta: int) -> None:
+        self._modal_depth = max(0, int(getattr(self, "_modal_depth", 0)) + delta)
+
     def notify(self, topic: str) -> None:
         """Публичный вход в _notify для вкладок."""
         self._notify(topic)
@@ -269,99 +282,17 @@ class GostApp(ctk.CTk):
                 dialogs.exception_dialog(self, t("err_generic", why=exc), traceback.format_exc())
 
     # ------------------------------------------------------------------
-    # Данные (тонкие обёртки над core; вызывается только из главного потока)
+    # Каталог скриптов (отдельное модальное окно, п. 10.1)
     # ------------------------------------------------------------------
-    def reload_plugins(self, notify: bool = True, extra_paths: tuple = ()) -> None:
-        scripts_dir = self.app_state.get("scripts_dir") or self.dirs.scripts
-        paths = list(extra_paths)
-        # Штатные генераторы лежат в репозитории/exe, а не в каталоге данных — показываем их тоже.
-        bundled = self.dirs.bundled_scripts()
-        if bundled is not None:
-            paths.extend(sorted(bundled.glob("*.py")))
-        try:
-            self.plugins = plugin_loader.scan_dir(scripts_dir, extra_paths=tuple(paths))
-        except Exception as exc:
-            self.plugins = []
-            self.log.log_sys(t("err_generic", why=exc))
-        if notify:
-            self._notify("plugins")
+    def open_scripts_dialog(self) -> None:
+        scripts_dialog.ScriptsDialog(self)
 
-    def reload_rules(self, key: str, notify: bool = True) -> None:
-        try:
-            self.rules = self.rules_store.load(key)
-            self.app_state["active_preset"] = key
-        except FileNotFoundError:
-            self.rules = dict(rules_store.DEFAULT_RULES)
-            self.app_state["active_preset"] = C.DEFAULT_PRESET_KEY
-            self.log.log_sys(t("rules_reset_done"))
-        except Exception as exc:
-            self.rules = dict(rules_store.DEFAULT_RULES)
-            dialogs.exception_dialog(self, t("err_generic", why=exc), traceback.format_exc())
-        self.update_status()
-        if notify:
-            self._notify("rules")
-        self.save_state()
-
-    def reload_profile(self, key: str, notify: bool = True) -> None:
-        try:
-            self.profile = self.profile_store.load(key)
-            self.app_state["active_profile"] = key
-        except FileNotFoundError:
-            self.profile = profile_store.default_profile()
-            self.app_state["active_profile"] = C.DEFAULT_PROFILE_KEY
-        except Exception as exc:
-            self.profile = profile_store.default_profile()
-            dialogs.exception_dialog(self, t("err_generic", why=exc), traceback.format_exc())
-        self.update_status()
-        if notify:
-            self._notify("profile")
-        self.save_state()
-
-    def set_rules(self, rules: dict, notify: bool = True) -> None:
-        """Обновить активные правила после правок вкладки «Правила»."""
-        self.rules = rules
-        if notify:
-            self._notify("rules")
-
-    def set_profile(self, profile: dict, notify: bool = True) -> None:
-        self.profile = profile
-        if notify:
-            self._notify("profile")
-
-    def output_dir(self) -> str:
-        return str(self.app_state.get("output_dir") or self.dirs.output)
-
-    def add_recent(self, path: str) -> None:
-        """Недавние файлы в state (п. 7.3), не больше MAX_RECENT_FILES."""
-        recent = [p for p in self.app_state.get("recent_files") or [] if p != path]
-        recent.insert(0, path)
-        self.app_state["recent_files"] = recent[: C.MAX_RECENT_FILES]
-        self.save_state()
-
-    def scripts_dir(self) -> str:
-        return str(self.app_state.get("scripts_dir") or self.dirs.scripts)
-
-    def runner_kwargs(self) -> dict:
-        """Параметры ScriptRunner из настроек (п. 3.2, 10.5)."""
-        mode = "external" if self.app_state.get("interpreter_mode") == "external" else "internal"
-        return {
-            "timeout_s": int(self.app_state.get("script_timeout_s") or C.DEFAULT_SCRIPT_TIMEOUT_S),
-            "mode": mode,
-            "python_path": self.app_state.get("interpreter_path") if mode == "external" else None,
-        }
-
-    # ------------------------------------------------------------------
-    # Статус-строка
-    # ------------------------------------------------------------------
-    def update_status(self) -> None:
-        if not hasattr(self, "status_labels"):
-            return  # статус-строка ещё не собрана (данные грузятся до layout)
-        preset = self.app_state.get("active_preset") or C.DEFAULT_PRESET_KEY
-        prof = self.profile.get("name") or self.app_state.get("active_profile") or C.DEFAULT_PROFILE_KEY
-        self.status_labels["preset"].configure(
-            text=t("status_preset", value=f"{preset}{' · strict' if self.rules.get('strict') else ''}"))
-        self.status_labels["profile"].configure(text=t("status_profile", value=prof))
-        self.status_labels["output"].configure(text=t("status_output", value=self.output_dir()))
+    def select_script(self, card: Any) -> None:
+        """Сделать скрипт активным: память состояния + перерисовка формы вкладки."""
+        self.remember_script(card)
+        tab = self.tabs.get("generator")
+        if tab is not None and hasattr(tab, "select"):
+            tab.select(card)
 
     # ------------------------------------------------------------------
     # Мост «поток → UI» и безопасность колбэков
@@ -404,12 +335,28 @@ class GostApp(ctk.CTk):
     # Горячие клавиши (п. 10)
     # ------------------------------------------------------------------
     def _bind_hotkeys(self) -> None:
-        self.bind_all("<Control-g>", lambda _e: self.safe(self.tabs["generator"].generate)())
-        self.bind_all("<Control-k>", lambda _e: self.safe(self.hotkey_check)())
-        self.bind_all("<Control-s>", lambda _e: self.safe(self.hotkey_save)())
-        self.bind_all("<F5>", lambda _e: self.safe(self.tabs["generator"].refresh_scripts)())
+        self.bind_all("<Control-g>", lambda _e: self.safe(self._hotkey_generate)())
+        self.bind_all("<Control-k>", lambda _e: self.safe(self._hotkey_check)())
+        self.bind_all("<Control-s>", lambda _e: self.safe(self._hotkey_save)())
+        self.bind_all("<F5>", lambda _e: self.safe(self._hotkey_refresh)())
         self.bind_all("<Control-l>", lambda _e: self.safe(self.toggle_log)())
         self.bind_all("<Escape>", lambda _e: self.safe(self.cancel_active)())
+
+    def _hotkey_generate(self) -> None:
+        if not self.modal_open():
+            self.tabs["generator"].generate()
+
+    def _hotkey_check(self) -> None:
+        if not self.modal_open():
+            self.hotkey_check()
+
+    def _hotkey_save(self) -> None:
+        if not self.modal_open():
+            self.hotkey_save()
+
+    def _hotkey_refresh(self) -> None:
+        if not self.modal_open():
+            self.open_scripts_dialog()
 
     def hotkey_check(self) -> None:
         self.show_tab("checker")

@@ -297,6 +297,8 @@ STATE_KEYS: dict[str, Any] = {
     "selected_script": "",
     "check_after_generation": True,
     "open_after_generation": False,
+    # Скрытые скрипты видны в каталоге (DECISIONS D52): только настройка просмотра.
+    "show_hidden_scripts": False,
 }
 
 

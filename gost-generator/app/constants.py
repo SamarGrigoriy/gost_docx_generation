@@ -38,6 +38,10 @@ UI_SCALES = (100, 110, 125)
 UI_THEMES = ("system", "dark", "light")
 DEFAULT_THEME = "system"
 DEFAULT_UI_SCALE = 100
+# CTkButton не отличает `disabled` цветом, поэтому «Отменить» гаснет сменой fg_color:
+# иначе в простое две активные на вид красные кнопки отмены (вкладка + журнал).
+CANCEL_COLOR_IDLE = "gray25"
+CANCEL_COLOR_ACTIVE = "#8a3b3b"
 
 # --- Раннер ---
 DEFAULT_SCRIPT_TIMEOUT_S = 120

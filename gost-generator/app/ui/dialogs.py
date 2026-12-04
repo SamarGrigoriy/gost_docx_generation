@@ -8,13 +8,16 @@ import platform
 import shutil
 import subprocess
 import sys
+import threading
 import tkinter as tk
+import webbrowser
 from tkinter import filedialog, messagebox
 from typing import Any, Callable
 
 import customtkinter as ctk
 
 from app import constants as C
+from app.core import updater
 from app.strings import t
 
 # Метрики оформления диалогов — именованные, не магические числа в теле.
@@ -112,14 +115,20 @@ def choose_save_path(parent: Any, title: str, defaultextension: str = ".docx",
 # ---------------------------------------------------------------------------
 # Служебные модальные базы
 # ---------------------------------------------------------------------------
-class _ModalDialog(ctk.CTkToplevel):
-    """Центрируемое модальное окно-заготовка (без блокировки главного цикла)."""
+class ModalDialog(ctk.CTkToplevel):
+    """Центрируемое модальное окно-заготовка (без блокировки главного цикла).
 
-    def __init__(self, master: ctk.CTk | None, title: str, width: int, height: int):
+    Публичный класс: окно «Список скриптов» наследует его и делает себя изменяемым
+    по размеру. Пока такое окно открыто, главный счётчик модальности в `GostApp`
+    ненулевой — глобальные горячие клавиши не должны перехватывать ввод поля поиска.
+    """
+
+    def __init__(self, master: ctk.CTk | None, title: str, width: int, height: int,
+                 resizable: bool = False):
         super().__init__(master)
         self.title(title)
         self.geometry(f"{width}x{height}")
-        self.resizable(False, False)
+        self.resizable(resizable, resizable)
         self.protocol("WM_DELETE_WINDOW", self.destroy)
         if master is not None:
             self.transient(master)
@@ -131,13 +140,35 @@ class _ModalDialog(ctk.CTkToplevel):
         except tk.TclError:
             pass
         self.bind("<Escape>", lambda _e: self.destroy())
+        self._modal_host = master if hasattr(master, "notify_modal_open") else None
+        if self._modal_host is not None:
+            self._modal_host.notify_modal_open(1)
+            self.bind("<Destroy>", self._release_modal, add="+")
+
+    def _release_modal(self, event: Any) -> None:
+        """Считаем только собственное закрытие: события детей приходят в этот же bindtag."""
+        if event is not None and getattr(event, "widget", None) is not self:
+            return
+        self._release_modal_count()
+
+    def _release_modal_count(self) -> None:
+        if self._modal_host is None or getattr(self, "_modal_released", False):
+            return
+        self._modal_released = True
+        self._modal_host.notify_modal_open(-1)
+
+    def destroy(self) -> None:
+        # Все штатные пути закрытия идут через destroy(): надёжнее, чем ловить <Destroy>
+        # у детей (события детей приходят в тот же bindtag и портят счётчик).
+        self._release_modal_count()
+        super().destroy()
 
 
 def ask_text(parent: ctk.CTk | None, title: str, prompt: str,
              initial: str = "") -> str | None:
     """Однострочный ввод (новый ключ пресета, переименование профиля)."""
 
-    class _Ask(_ModalDialog):
+    class _Ask(ModalDialog):
         def __init__(self):
             super().__init__(parent, title, DLG_WIDTH, 190)
             self.result: str | None = None
@@ -190,7 +221,7 @@ def show_info(parent: Any, title: str, message: str) -> None:
 # Диалог исключения с кнопкой «Скопировать traceback» (п. 12)
 # ---------------------------------------------------------------------------
 def exception_dialog(master: ctk.CTk | None, title_text: str, traceback_text: str) -> None:
-    class _Exc(_ModalDialog):
+    class _Exc(ModalDialog):
         def __init__(self):
             super().__init__(master, t("dlg_exception_title"), EXC_WIDTH, EXC_HEIGHT)
             head = ctk.CTkLabel(self, text=f"{title_text}\n\n{t('exc_intro')}",
@@ -233,15 +264,64 @@ def about_dialog(master: ctk.CTk | None, datadir: str, portable: bool) -> None:
         portable="включён" if portable else "выключен",
     )
 
-    class _About(_ModalDialog):
+    class _About(ModalDialog):
         def __init__(self):
             super().__init__(master, t("dlg_about_title"), ABOUT_WIDTH, ABOUT_HEIGHT)
             box = ctk.CTkTextbox(self, wrap="word")
             box.pack(fill="both", expand=True, padx=12, pady=12)
             box.insert("1.0", text)
             box.configure(state="disabled")
-            ctk.CTkButton(self, text=t("dlg_close"), width=BTN_W // 2,
-                          command=self.destroy).pack(pady=(0, 12))
+            self.upd_lbl = ctk.CTkLabel(self, text="", anchor="w", justify="left",
+                                        wraplength=ABOUT_WIDTH - 40)
+            self.upd_lbl.pack(fill="x", padx=12)
+            bar = ctk.CTkFrame(self, fg_color="transparent")
+            bar.pack(fill="x", padx=12, pady=(0, 12))
+            ctk.CTkButton(bar, text=t("dlg_close"), width=BTN_W // 2, fg_color="gray40",
+                          command=self.destroy).pack(side="right")
+            self.upd_url = ""
+            self.upd_btn = ctk.CTkButton(bar, text=t("upd_btn"), width=BTN_W,
+                                          fg_color="gray40", command=self._check_update)
+            self.upd_btn.pack(side="left")
+
+        def _check_update(self) -> None:
+            """Единственный сетевой запрос приложения — только по явной кнопке (D57)."""
+            self.upd_btn.configure(state="disabled")
+            self.upd_lbl.configure(text=t("upd_running"))
+            threading.Thread(target=self._update_worker, daemon=True).start()
+
+        def _update_worker(self) -> None:
+            check = updater.check_for_update(C.APP_VERSION)
+            post = getattr(self._modal_host, "post", None)
+            (post if callable(post) else (lambda fn: fn()))(lambda: self._show_update(check))
+
+        def _show_update(self, check: Any) -> None:
+            if not check.ok:
+                self.upd_lbl.configure(text=t("upd_error", why=check.error))
+            elif not check.newer:
+                self.upd_lbl.configure(text=t("upd_latest", version=check.current))
+            else:
+                release = check.release
+                assert release is not None  # newer=True только с разобранным релизом
+                self.upd_url = release.url
+                assets = ", ".join(release.asset_names()[:4])
+                self.upd_lbl.configure(
+                    text=f"{t('upd_found', version=release.tag, current=check.current)}\n"
+                         f"{assets}\n{t('upd_page', url=release.url)}")
+                self.upd_btn.configure(text=t("upd_open_page"), state="normal",
+                                       command=self._open_release_page)
+                self._log(t("upd_checked_log", result=release.tag))
+                return
+            self.upd_btn.configure(state="normal")
+            self._log(t("upd_checked_log", result=self.upd_lbl.cget("text")))
+
+        def _open_release_page(self) -> None:
+            if self.upd_url:
+                webbrowser.open(self.upd_url)
+
+        def _log(self, message: str) -> None:
+            log = getattr(self._modal_host, "log", None)
+            if log is not None:
+                log.log_sys(message)
 
     _About()
 
@@ -252,7 +332,7 @@ def about_dialog(master: ctk.CTk | None, datadir: str, portable: bool) -> None:
 def welcome_dialog(master: ctk.CTk | None, on_done: Callable[[bool], None]) -> None:
     """on_done(dont_show_again) — вызывается при закрытии."""
 
-    class _Welcome(_ModalDialog):
+    class _Welcome(ModalDialog):
         def __init__(self):
             super().__init__(master, t("dlg_welcome_title"), WELCOME_WIDTH, WELCOME_HEIGHT)
             wrap = WELCOME_WIDTH - 60
@@ -297,7 +377,7 @@ def settings_dialog(master: ctk.CTk, state: dict, dirs: Any,
     с предупреждением о перезапуске (файл-маркер создаёт/удаляет core).
     """
 
-    class _Settings(_ModalDialog):
+    class _Settings(ModalDialog):
         def __init__(self):
             super().__init__(master, t("dlg_settings_title"), SETTINGS_WIDTH, SETTINGS_HEIGHT)
             self.vars: dict[str, Any] = {}

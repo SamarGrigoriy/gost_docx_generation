@@ -276,8 +276,13 @@ class ScriptCatalog:
 
     # --- изменения ---
     def import_script(self, src: Path | str, *, display_name: str = "", category: str = "",
-                      copy_to_scripts: bool = True) -> ImportResult:
-        """Добавить скрипт: (копия в каталог скриптов) + имя/категория в реестр (п. 8.2)."""
+                      copy_to_scripts: bool = True,
+                      dest_dir: Path | str | None = None) -> ImportResult:
+        """Добавить скрипт: (копия в каталог скриптов) + имя/категория в реестр (п. 8.2).
+
+        `dest_dir` — куда копировать; оболочка передаёт значение из настроек
+        (`state["scripts_dir"]`), иначе берётся штатный каталог данных.
+        """
         source = Path(src)
         if not source.is_file():
             return ImportResult(ok=False, error="Файл скрипта не найден")
@@ -290,7 +295,7 @@ class ScriptCatalog:
         already = False
         renamed = False
         if copy_to_scripts:
-            target_dir = self.scripts_dir()
+            target_dir = Path(dest_dir) if dest_dir else self.scripts_dir()
             try:
                 target_dir.mkdir(parents=True, exist_ok=True)
                 candidate = target_dir / source.name

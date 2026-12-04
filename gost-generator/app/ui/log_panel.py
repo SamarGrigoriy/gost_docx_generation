@@ -80,7 +80,7 @@ class LogPanel(ctk.CTkFrame):
         self.progress.pack(side="right", padx=6)
         self.progress.stop()
         self.cancel_btn = ctk.CTkButton(self.header, text=t("log_cancel"), width=BTN_W // 2,
-                                        fg_color="#8a3b3b", state="disabled",
+                                        fg_color=C.CANCEL_COLOR_IDLE, state="disabled",
                                         command=self._cancel_clicked)
         self.cancel_btn.pack(side="right", padx=6)
         btns = ctk.CTkFrame(self.header, fg_color="transparent")
@@ -231,11 +231,11 @@ class LogPanel(ctk.CTkFrame):
             if running:
                 self.progress.start()
                 self.status_lbl.configure(text=t("status_running"))
-                self.cancel_btn.configure(state="normal")
+                self.cancel_btn.configure(state="normal", fg_color=C.CANCEL_COLOR_ACTIVE)
             else:
                 self.progress.stop()
                 self.status_lbl.configure(text=t("status_idle"))
-                self.cancel_btn.configure(state="disabled")
+                self.cancel_btn.configure(state="disabled", fg_color=C.CANCEL_COLOR_IDLE)
         elif payload.startswith("status:"):
             self.status_lbl.configure(text=payload[len("status:"):])
 

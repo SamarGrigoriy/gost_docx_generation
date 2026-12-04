@@ -42,7 +42,7 @@ class GeneratorRunMixin:
         if os.path.exists(out) and not dialogs.confirm_overwrite(self, out):
             return
         info = self.selected
-        meta = self._flat_meta() if self.use_profile.get() else {}
+        meta = self.flat_meta() if self.use_profile.get() else {}
         kwargs = {
             "meta": meta,
             "rules": self.app.rules,
@@ -52,7 +52,9 @@ class GeneratorRunMixin:
             "params": self.collect_params(),
         }
         self._busy = True
+        self.persist_post_flags()
         self.run_btn.configure(state="disabled")
+        self.cancel_btn.configure(state="normal", fg_color=C.CANCEL_COLOR_ACTIVE)
         self.set_result_badge("", "muted")
         self.app.log.set_running(True, t("gen_running"))
         self._thread = threading.Thread(
@@ -109,6 +111,11 @@ class GeneratorRunMixin:
             result["check"] = docx_inspector.check_docx_result(out, self.app.rules)
         return result
 
+    def _idle_ui(self) -> None:
+        """Полоса действий после завершения: «Сгенерировать» снова можно, «Отменить» — нет."""
+        self.run_btn.configure(state="normal")
+        self.cancel_btn.configure(state="disabled", fg_color=C.CANCEL_COLOR_IDLE)
+
     def cancel(self) -> None:
         if self._runner is not None and self._busy:
             self._runner.cancel()
@@ -129,7 +136,7 @@ class GeneratorRunMixin:
         if getattr(run, "cancelled", False):
             self.set_result_badge(t("gen_cancelled"), "warning")
             self.log(t("gen_cancelled"))
-            self.run_btn.configure(state="normal")
+            self._idle_ui()
             return
         if not getattr(run, "ok", getattr(run, "exit_code", 1) == 0):
             message = t("gen_failed", code=getattr(run, "exit_code", "?"))
@@ -139,12 +146,12 @@ class GeneratorRunMixin:
             # молча повесить красный бейдж при закрытой панели журнала недостаточно.
             tail = "\n".join(str(line) for line in (getattr(run, "lines", None) or [])[-12:])
             dialogs.show_info(self, message, tail)
-            self.run_btn.configure(state="normal")
+            self._idle_ui()
             return
         if not os.path.exists(output_path):
             self.log(t("gen_output_missing", path=output_path))
             self.set_result_badge(t("gen_output_missing", path="…"), kind="error")
-            self.run_btn.configure(state="normal")
+            self._idle_ui()
             return
 
         self.app.add_recent(output_path)
@@ -172,10 +179,10 @@ class GeneratorRunMixin:
             err = dialogs.open_path(output_path)
             if err:
                 self.log(t("open_error", path=output_path, why=err))
-        self.run_btn.configure(state="normal")
-        self._validate_ui()
+        self._idle_ui()
+        self.validate_ui()
 
     def _finish_failed(self, exc: Any) -> None:
         self.set_result_badge(t("err_generic", why=exc or "?"), kind="error")
         self.log(t("err_generic", why=str(exc or "")))
-        self.run_btn.configure(state="normal")
+        self._idle_ui()

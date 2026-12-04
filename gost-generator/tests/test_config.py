@@ -164,10 +164,12 @@ class StateTests(unittest.TestCase):
         self.assertEqual(state["selected_script"], "")
         self.assertTrue(state["check_after_generation"])
         self.assertFalse(state["open_after_generation"])
+        self.assertFalse(state["show_hidden_scripts"])
         legacy = {"theme": "dark", "schema_version": 1}
         migrated = config.migrate(legacy, "state")
         self.assertEqual(migrated["selected_script"], "")
         self.assertTrue(migrated["check_after_generation"])
+        self.assertFalse(migrated["show_hidden_scripts"])
         self.assertEqual(migrated["theme"], "dark")
 
     def test_save_load_roundtrip(self) -> None:
