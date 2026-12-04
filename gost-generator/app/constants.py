@@ -22,6 +22,9 @@ DIR_EXAMPLES = "examples"
 PORTABLE_FLAG = "portable.flag"
 STATE_FILE = "state.json"
 PROJECT_CONFIG_FILE = "gost.json"
+# Реестр пользовательских имён/категорий скриптов (DECISIONS D50): живёт в home, а не рядом
+# со скриптом, потому что в собранном exe каталог скриптов — временная распаковка.
+SCRIPTS_INDEX_FILE = "scripts_index.json"
 
 CONFIG_DIR_NAME = "GostGenerator"
 
@@ -110,6 +113,12 @@ RULES_HOOKS = ("native", "constants", "postprocess", "none")
 DEFAULT_RULES_HOOK = "postprocess"
 PARAM_TYPES = ("text", "textarea", "int", "float", "bool", "select", "file", "folder", "date")
 SIDECAR_SUFFIX = ".meta.json"
+
+# --- Обновления (DECISIONS D57: единственный сетевой запрос приложения, только по клику) ---
+UPDATE_REPO = "SamarGrigoriy/gost_docx_generation"
+UPDATE_API_URL = "https://api.github.com/repos/{repo}/releases/latest"
+UPDATE_PAGE_URL = "https://github.com/{repo}/releases/latest"
+UPDATE_TIMEOUT_S = 8
 
 # --- Выход отчётов ---
 REPORT_MD_EXT = ".md"

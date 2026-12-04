@@ -293,6 +293,10 @@ STATE_KEYS: dict[str, Any] = {
         "y": None,
     },
     "normalize_after_generation": True,
+    # Выбранный скрипт (DECISIONS D52): нормализованный путь к файлу, ключ реестра.
+    "selected_script": "",
+    "check_after_generation": True,
+    "open_after_generation": False,
 }
 
 

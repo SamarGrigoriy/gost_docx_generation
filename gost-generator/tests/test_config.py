@@ -158,6 +158,18 @@ class StateTests(unittest.TestCase):
         self.assertEqual(state["window_geometry"]["width"], constants.WINDOW_WIDTH)
         self.assertEqual(state["scripts_dir"], str(self.dirs.scripts))
 
+    def test_state_has_script_and_post_keys(self) -> None:
+        """Новые ключи появляются и у старого state.json (DECISIONS D52: без бампа схемы)."""
+        state = config.default_state(self.dirs)
+        self.assertEqual(state["selected_script"], "")
+        self.assertTrue(state["check_after_generation"])
+        self.assertFalse(state["open_after_generation"])
+        legacy = {"theme": "dark", "schema_version": 1}
+        migrated = config.migrate(legacy, "state")
+        self.assertEqual(migrated["selected_script"], "")
+        self.assertTrue(migrated["check_after_generation"])
+        self.assertEqual(migrated["theme"], "dark")
+
     def test_save_load_roundtrip(self) -> None:
         state = config.default_state(self.dirs)
         state["theme"] = "dark"
